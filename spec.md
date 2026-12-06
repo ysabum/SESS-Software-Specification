@@ -102,7 +102,9 @@ SESS shall be available during the healthcare organization's defined operating h
 
 If only part of the requested patient information can be retrieved, SESS shall clearly identify the unavailable categories while displaying successfully retrieved information. Information shall be considered stale whenever SESS cannot retrieve the current version from the connected EHR and must rely on previously retrieved information. Any stale information shall display the time at which it was originally retrieved.
 
-Generated summaries may be retained according to the healthcare organization's retention policy. Historical summaries shall be clearly identified as historical and shall not be presented as the current patient summary.
+Generated summaries may be retained according to the healthcare organization's retention policy. The retention policy shall not remove the current patient summary while it is current. For each patient, at most one generated summary shall be identified as the current patient summary at any time, regardless of which user requested it. A summary becomes current at the moment its generation completes successfully; at that same moment, the patient's previous current summary, if any, becomes historical. Historical summaries shall be clearly identified as historical and shall not be presented as the current patient summary.
+
+The detail level (Brief, Standard, Detailed) is a display option of a summary and does not create a separate summary. A summary shown from previously retrieved information because the current version cannot be retrieved remains the current patient summary, identified as stale with its original retrieval time, until a newer summary supersedes it. A summary whose generation fails, or which must be regenerated under NFR-007, shall not become current and shall not change the existing current patient summary. A patient has no current summary until the first successful generation.
 
 Availability shall be measured over each calendar month during the healthcare organization's defined operating hours, excluding scheduled maintenance. Planned maintenance periods shall be communicated to users before maintenance begins.
 
@@ -323,4 +325,41 @@ Audit records shall also include failed authorization attempts, source-record vi
     <b>Then</b> an audit record is created
 
     <b>And</b> the audit record includes the user, action, patient reference, and timestamp
+</code></pre>
+
+
+## AC-008 (NFR-006): Maintain a Single Current Patient Summary
+
+<pre><code>
+<b>Feature:</b> Current and historical patient summaries
+
+<b>Scenario:</b> A new summary supersedes the current summary
+
+    <b>Given</b> the healthcare professional is authenticated
+
+    <b>And</b> an authorized patient has been selected
+
+    <b>And</b> the patient has a current summary
+
+    <b>When</b> a new patient summary is generated successfully
+
+    <b>Then</b> the new summary is identified as the current patient summary
+
+    <b>And</b> the previous summary is identified as historical
+
+    <b>And</b> exactly one summary for the patient is identified as current
+
+<b>Scenario:</b> A failed generation leaves the current summary unchanged
+
+    <b>Given</b> the healthcare professional is authenticated
+
+    <b>And</b> an authorized patient has been selected
+
+    <b>And</b> the patient has a current summary
+
+    <b>When</b> summary generation fails or the summary must be regenerated
+
+    <b>Then</b> the existing summary remains the current patient summary
+
+    <b>And</b> no new summary is identified as current
 </code></pre>

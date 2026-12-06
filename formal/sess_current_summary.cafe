@@ -1,0 +1,287 @@
+-- =============================================================================
+-- SESS: at most one "current" patient summary per patient at any instant
+-- To run: start CafeOBJ, then at its prompt type
+--     cd <folder containing this file>
+--     in sess_current_summary
+-- Each "reduce" at the bottom prints its result as the file loads.
+--
+-- Requirement modelled (NFR-006, paragraph 3, sentence 2):
+--   "Historical summaries shall be clearly identified as historical and shall
+--    not be presented as the current patient summary."
+--
+-- NOTE: no CafeOBJ interpreter was available when this file was written, so
+-- the expected results at the bottom were traced by hand, not executed.
+--
+-- ASSUMPTIONS (the specification does not state any of these):
+--  A1  "The current patient summary" (singular) means: at most one summary per
+--      patient is presented as current at any instant. No sentence states
+--      this as a rule.
+--  A2  "Current" is a window of discrete time ticks (naturals): FROM is the
+--      tick at which the summary becomes current, UNTIL is the last tick at
+--      which it is presented as current. After UNTIL it is historical.
+--  A3  Both ends of the window are inclusive. A handover where the old
+--      summary's UNTIL equals the new summary's FROM (back-to-back) leaves two
+--      current summaries at that tick and is rejected. A handover where
+--      UNTIL + 1 = FROM is accepted. The spec is silent on the handover tick.
+--  A4  Every window is finite and FROM <= UNTIL. A summary that is current now
+--      has no known end, so the caller must supply one (for example the end
+--      of the observation period).
+--  A5  The rule is "at most one", not "exactly one": gaps with no current
+--      summary are allowed (for example while the EHR is unavailable).
+--  A6  The rule is per patient and global. Summaries of different patients may
+--      be current at the same time. Two summaries of the same patient (even
+--      generated for different users) clash if their windows share a tick.
+--  A7  Detail level (Brief/Standard/Detailed) is not part of a summary's
+--      identity: any two summaries of the same patient are treated alike.
+--  A8  Staleness (NFR-006 paragraph 2) is not modelled separately: a summary
+--      stays current until its UNTIL, stale or not.
+--  A9  Patient and summary identifiers are naturals. The list check does not
+--      require summary ids to be unique; remove deletes every entry with the
+--      given id and leaves the list unchanged if the id is absent.
+--  A10 Removal (retention policy, NFR-006 paragraph 3, sentence 1) is always
+--      allowed. add does not close the previous current summary; the caller
+--      picks the windows. A rejected add returns the list unchanged, with no
+--      error value and no audit record (NFR-008 is not modelled).
+--  A11 One global integer clock. Time zones and source timestamps (NFR-007),
+--      authentication and authorization are out of scope.
+-- =============================================================================
+
+
+-- -----------------------------------------------------------------------------
+-- Module 1: identifiers
+-- -----------------------------------------------------------------------------
+module! SESS-IDS {
+
+  -- No spec sentence: built-in naturals give identifiers and time ticks (A2, A9, A11).
+  protecting (NAT)
+
+  -- FR-002, sentence 1: "...a structured summary of an authorized patient's health information" - a summary is about one patient.
+  [ PatientId ]
+
+  -- NFR-006, paragraph 3, sentence 2: "...the current patient summary" - summaries are distinct entities that can be told apart.
+  [ SummaryId ]
+
+  -- No spec sentence: constructor wrapping a natural number as a patient identifier (A9).
+  op pid : Nat -> PatientId { constr } .
+
+  -- No spec sentence: constructor wrapping a natural number as a summary identifier (A9).
+  op sid : Nat -> SummaryId { constr } .
+
+  -- No spec sentence: helper variables for the two equality equations below.
+  vars N1 N2 : Nat .
+
+  -- NFR-006, paragraph 3, sentence 2: "the current patient summary" is per patient, so we must decide whether two summaries concern the same patient.
+  op samePatient : PatientId PatientId -> Bool .
+
+  -- NFR-006, paragraph 3, sentence 2: same-patient test, true when the identifiers are equal (A6).
+  eq samePatient(pid(N1), pid(N2)) = (N1 == N2) .
+
+  -- NFR-006, paragraph 3, sentence 1: "Generated summaries may be retained..." - removal needs to find a summary by identifier.
+  op sameSummary : SummaryId SummaryId -> Bool .
+
+  -- NFR-006, paragraph 3, sentence 1: identifier equality used by remove (A9).
+  eq sameSummary(sid(N1), sid(N2)) = (N1 == N2) .
+}
+
+
+-- -----------------------------------------------------------------------------
+-- Module 2: a summary and its "presented as current" window
+-- -----------------------------------------------------------------------------
+module! SESS-SUMMARY {
+
+  -- No spec sentence: reuse the identifiers and naturals from module 1.
+  protecting (SESS-IDS)
+
+  -- NFR-007, paragraph 3, sentence 1: "A generated summary shall represent the patient information retrieved during a single summary-generation request."
+  [ Summary ]
+
+  -- NFR-006, paragraph 3, sentence 2 plus assumption A2: a summary has an id, a patient, and the window [from, until] in which it is presented as current.
+  op summary : SummaryId PatientId Nat Nat -> Summary { constr } .
+
+  -- No spec sentence: accessor for the summary id.
+  op sumId : Summary -> SummaryId .
+
+  -- FR-002, sentence 1: accessor for the patient the summary is about.
+  op sumPatient : Summary -> PatientId .
+
+  -- NFR-006, paragraph 3, sentence 2 plus A2: accessor for the first tick at which the summary is current.
+  op sumFrom : Summary -> Nat .
+
+  -- NFR-006, paragraph 3, sentence 2 plus A2: accessor for the last tick at which the summary is current (historical afterwards).
+  op sumUntil : Summary -> Nat .
+
+  -- No spec sentence: variables for the accessor equations.
+  var I : SummaryId .
+  var P : PatientId .
+  vars F U : Nat .
+
+  -- No spec sentence: accessor equation for sumId.
+  eq sumId(summary(I, P, F, U)) = I .
+
+  -- FR-002, sentence 1: accessor equation for sumPatient.
+  eq sumPatient(summary(I, P, F, U)) = P .
+
+  -- NFR-006, paragraph 3, sentence 2 plus A2: accessor equation for sumFrom.
+  eq sumFrom(summary(I, P, F, U)) = F .
+
+  -- NFR-006, paragraph 3, sentence 2 plus A2: accessor equation for sumUntil.
+  eq sumUntil(summary(I, P, F, U)) = U .
+
+  -- No spec sentence: a window must not be empty or reversed (A4).
+  op wellFormed : Summary -> Bool .
+
+  -- No spec sentence: wellFormed holds when from <= until (A4).
+  eq wellFormed(summary(I, P, F, U)) = (F <= U) .
+
+  -- No spec sentence: variables for the two-summary operators.
+  vars S1 S2 : Summary .
+
+  -- NFR-006, paragraph 3, sentence 2: two summaries can be "presented as current" together only if their windows share a tick.
+  op overlaps : Summary Summary -> Bool .
+
+  -- NFR-006, paragraph 3, sentence 2 plus A3: inclusive windows share a tick iff each starts no later than the other ends.
+  eq overlaps(S1, S2) = ((sumFrom(S1) <= sumUntil(S2)) and (sumFrom(S2) <= sumUntil(S1))) .
+
+  -- NFR-006, paragraph 3, sentence 2: "the current patient summary" (singular) - two summaries conflict when they are about the same patient and are current at the same tick (A1, A6).
+  op clash : Summary Summary -> Bool .
+
+  -- NFR-006, paragraph 3, sentence 2: definition of clash = same patient and overlapping windows.
+  eq clash(S1, S2) = (samePatient(sumPatient(S1), sumPatient(S2)) and overlaps(S1, S2)) .
+}
+
+
+-- -----------------------------------------------------------------------------
+-- Module 3: the collection, the requirement check, add and remove
+-- -----------------------------------------------------------------------------
+module! SESS-CURRENT-SUMMARY {
+
+  -- No spec sentence: reuse the summary module.
+  protecting (SESS-SUMMARY)
+
+  -- NFR-006, paragraph 3, sentence 1: "Generated summaries may be retained..." - a collection of retained summaries.
+  [ SummaryList ]
+
+  -- No spec sentence: the empty collection.
+  op nil : -> SummaryList { constr } .
+
+  -- No spec sentence: put one summary in front of a collection.
+  op cons : Summary SummaryList -> SummaryList { constr } .
+
+  -- No spec sentence: variables for the list equations.
+  var I : SummaryId .
+  vars S S2 : Summary .
+  var L : SummaryList .
+
+  -- NFR-006, paragraph 3, sentence 2: true when some summary in the list is presented as current together with S for the same patient.
+  op anyClash : Summary SummaryList -> Bool .
+
+  -- NFR-006, paragraph 3, sentence 2: nothing in an empty list can clash.
+  eq anyClash(S, nil) = false .
+
+  -- NFR-006, paragraph 3, sentence 2: S clashes with the list if it clashes with the first element or with the rest.
+  eq anyClash(S, cons(S2, L)) = (clash(S, S2) or anyClash(S, L)) .
+
+  -- NFR-006, paragraph 3, sentence 2: ok is true exactly when the requirement holds for the whole collection.
+  op ok : SummaryList -> Bool .
+
+  -- NFR-006, paragraph 3, sentence 2: an empty collection satisfies the requirement.
+  eq ok(nil) = true .
+
+  -- NFR-006, paragraph 3, sentence 2: a collection is fine when its first summary is well formed, clashes with no later one, and the rest is fine (so a list that is already bad stays bad).
+  eq ok(cons(S, L)) = (wellFormed(S) and (not (anyClash(S, L))) and ok(L)) .
+
+  -- NFR-006, paragraph 3, sentence 2: add inserts a summary only if the requirement would still hold afterwards.
+  op add : Summary SummaryList -> SummaryList .
+
+  -- NFR-006, paragraph 3, sentence 2: accept if ok(cons(S, L)), otherwise return the list unchanged (A10).
+  eq add(S, L) = if ok(cons(S, L)) then cons(S, L) else L fi .
+
+  -- NFR-006, paragraph 3, sentence 1: "Generated summaries may be retained according to the healthcare organization's retention policy" - summaries can leave the collection.
+  op remove : SummaryId SummaryList -> SummaryList .
+
+  -- NFR-006, paragraph 3, sentence 1: removing from an empty collection changes nothing (A9).
+  eq remove(I, nil) = nil .
+
+  -- NFR-006, paragraph 3, sentence 1: drop every entry with the given id, keep the others (A9, A10).
+  eq remove(I, cons(S, L)) = if sameSummary(I, sumId(S)) then remove(I, L) else cons(S, remove(I, L)) fi .
+}
+
+
+-- -----------------------------------------------------------------------------
+-- Test data (windows are inclusive: [from, until])
+-- -----------------------------------------------------------------------------
+module TEST {
+
+  -- No spec sentence: import the model under test.
+  protecting (SESS-CURRENT-SUMMARY)
+
+  -- No spec sentence: six sample summaries used by the reduce commands.
+  ops a b c d e f : -> Summary .
+
+  -- NFR-006, paragraph 3, sentence 2: a = summary 1, patient 1, current during ticks 0..9.
+  eq a = summary(sid(1), pid(1), 0, 9) .
+
+  -- NFR-006, paragraph 3, sentence 2: b = summary 2, patient 1, ticks 10..19 (starts the tick after a ends: handover with no shared tick).
+  eq b = summary(sid(2), pid(1), 10, 19) .
+
+  -- NFR-006, paragraph 3, sentence 2: c = summary 3, patient 2, ticks 5..15 (overlaps a and b in time, but is another patient).
+  eq c = summary(sid(3), pid(2), 5, 15) .
+
+  -- NFR-006, paragraph 3, sentence 2: d = summary 4, patient 1, ticks 9..20 (starts on the very tick a ends: back-to-back with a).
+  eq d = summary(sid(4), pid(1), 9, 20) .
+
+  -- NFR-006, paragraph 3, sentence 2: e = summary 5, patient 1, ticks 5..15 (overlaps a on 5..9 and b on 10..15).
+  eq e = summary(sid(5), pid(1), 5, 15) .
+
+  -- No spec sentence: f = malformed window, from 12 is after until 3 (A4).
+  eq f = summary(sid(6), pid(1), 12, 3) .
+}
+
+
+-- -----------------------------------------------------------------------------
+-- REDUCE COMMANDS  (expected results traced by hand; output spacing may differ)
+-- -----------------------------------------------------------------------------
+
+-- ACCEPTED 1: empty collection satisfies the requirement.
+-- Expected: true
+reduce in TEST : ok(nil) .
+
+-- ACCEPTED 2: handover with no shared tick (a = 0..9, b = 10..19, same patient).
+-- Expected: true
+reduce in TEST : ok(cons(a, cons(b, nil))) .
+
+-- ACCEPTED 3: same times but different patients (a is patient 1, c is patient 2).
+-- Expected: true
+reduce in TEST : ok(cons(a, cons(c, nil))) .
+
+-- ACCEPTED 4: add b to a list holding a; the requirement still holds, so b is added in front.
+-- Expected: cons(summary(sid(2), pid(1), 10, 19), cons(summary(sid(1), pid(1), 0, 9), nil))
+reduce in TEST : add(b, cons(a, nil)) .
+
+-- ACCEPTED 5: remove a, then add d. After the removal there is nothing for d to clash with.
+-- Expected: cons(summary(sid(4), pid(1), 9, 20), nil)
+reduce in TEST : add(d, remove(sid(1), cons(a, nil))) .
+
+-- ACCEPTED 6: remove summary 1 from [a, b]; b stays.
+-- Expected: cons(summary(sid(2), pid(1), 10, 19), nil)
+reduce in TEST : remove(sid(1), cons(a, cons(b, nil))) .
+
+-- REJECTED 1 (back-to-back): a ends on tick 9, d starts on tick 9, same patient.
+-- Expected: false
+reduce in TEST : ok(cons(a, cons(d, nil))) .
+
+-- REJECTED 2 (back-to-back, through add): d is refused, the list comes back unchanged.
+-- Expected: cons(summary(sid(1), pid(1), 0, 9), nil)
+reduce in TEST : add(d, cons(a, nil)) .
+
+-- REJECTED 3 (overlap): a = 0..9 and e = 5..15, same patient, share ticks 5..9.
+-- Expected: false
+reduce in TEST : ok(cons(a, cons(e, nil))) .
+
+-- REJECTED 4 (overlap, through add): e overlaps both a and b, so the list comes back unchanged.
+-- Expected: cons(summary(sid(1), pid(1), 0, 9), cons(summary(sid(2), pid(1), 10, 19), nil))
+reduce in TEST : add(e, cons(a, cons(b, nil))) .
+
+-- REJECTED 5 (malformed window): f has from 12 after until 3, so add refuses it.
+-- Expected: nil
+reduce in TEST : add(f, nil) .
